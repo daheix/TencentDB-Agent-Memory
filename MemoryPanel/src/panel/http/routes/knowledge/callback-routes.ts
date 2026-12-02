@@ -69,7 +69,7 @@ async function registerCodeGraphAsset(
   log: PanelDeps['logger'],
   knowledgeId: string,
   detail: { code_graph_id: string; team_id: string; repo_name: string; repo_url: string; service_url: string | null },
-  entry: { instance_id: string; gateway_endpoint: string; api_key: string },
+  entry: { instance_id: string; gateway_endpoint: string; api_key: string; gateway_bearer?: string },
 ): Promise<void> {
   const task = deps.knowledgeTaskRegistry.peek(knowledgeId);
   if (!task) {
@@ -85,7 +85,7 @@ async function registerCodeGraphAsset(
   const ownerCtx: MetaCallContext = {
     instanceId: entry.instance_id,
     gatewayEndpoint: entry.gateway_endpoint,
-    gatewayApiKey: entry.api_key,
+    gatewayApiKey: entry.gateway_bearer ?? entry.api_key,
     userKey: task.owner_user_key,
     reqId: `cb-${knowledgeId}`,
   };

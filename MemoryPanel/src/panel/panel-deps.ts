@@ -73,7 +73,7 @@ export function buildPanelDeps(config: PanelConfig): PanelDeps {
       return {
         instanceId: entry.instance_id,
         gatewayEndpoint: entry.gateway_endpoint,
-        gatewayApiKey: entry.api_key,
+        gatewayApiKey: entry.gateway_bearer ?? entry.api_key,
       };
     } catch {
       // instance 已从 registry 移除（老 CH 数据引用了下线的 instance）→ 跳过

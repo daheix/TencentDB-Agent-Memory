@@ -65,7 +65,7 @@ export function validatePanelMetaHeaders(deps: PanelDeps) {
     c.set('panelMeta', {
       instanceId: entry.instance_id,
       gatewayEndpoint: entry.gateway_endpoint,
-      gatewayApiKey: entry.api_key,
+      gatewayApiKey: entry.gateway_bearer ?? entry.api_key,
       userKey: omitUserKey ? undefined : userKey,
       authMethod: headerUserKey ? 'user_key' : idpSession ? 'idp' : undefined,
       userId: idpSession?.coreUserId,

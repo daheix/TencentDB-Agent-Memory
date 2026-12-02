@@ -37,8 +37,9 @@ export function registerMetaInstanceRoutes(api: Hono, deps: PanelDeps): void {
     }
     try {
       const addr = getConnInfo(c).remote.address ?? '';
-      const loopback = addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
-      if (!loopback) return c.json({ authenticated: false }, 403);
+      // TDAM_LAN_NOLOGIN: 局域网自用——放行回环 + 192.168.254.0/24（本机/双机 LAN）
+      const localLan = /^(127\.|::1$|::ffff:127\.|192\.168\.254\.)/.test(addr);
+      if (!localLan) return c.json({ authenticated: false }, 403);
     } catch {
       // 取不到连接信息（非 node-server 环境 / 测试 fixture）：视为本地，继续。
     }
@@ -47,7 +48,8 @@ export function registerMetaInstanceRoutes(api: Hono, deps: PanelDeps): void {
     const context: MetaCallContext = {
       instanceId: entry.instance_id,
       gatewayEndpoint: entry.gateway_endpoint,
-      gatewayApiKey: entry.api_key,
+      // TDAM_LAN_NOLOGIN: 网关 Bearer 必须用它自己的 key（KNOWLEDGE_AUTH_TOKEN），不能用 sk-mem user_key
+      gatewayApiKey: process.env.KNOWLEDGE_AUTH_TOKEN || entry.api_key,
       reqId: c.get('reqId'),
     };
     const verified = await deps.metaKernel.invoke('auth/verify', { user_key: entry.api_key }, context);

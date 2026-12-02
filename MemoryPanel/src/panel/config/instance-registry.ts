@@ -15,6 +15,8 @@ const instanceSchema = z.object({
   //     开源本地部署时 core 和 proxy 分开跑，客户端要接的是 proxy，才需要显式填这个字段。
   proxy_endpoint: z.string().url().optional(),
   api_key: z.string().min(1),
+  // TDAM_GATEWAY_BEARER: 网关层 Bearer 凭据（与登录 user_key 分离）；缺省回退 KNOWLEDGE_AUTH_TOKEN
+  gateway_bearer: z.string().min(1).optional(),
 });
 
 const fileSchema = z.object({
@@ -28,6 +30,8 @@ export interface InstanceEntry {
   /** 见 instanceSchema.proxy_endpoint 上方注释；未配置则前端回落 gateway_endpoint。 */
   proxy_endpoint?: string;
   api_key: string;
+  /** TDAM_GATEWAY_BEARER: 网关 Bearer；load() 时回退 KNOWLEDGE_AUTH_TOKEN */
+  gateway_bearer?: string;
 }
 
 export interface PublicInstance {
@@ -89,6 +93,7 @@ export class InstanceRegistry {
       gateway_endpoint: row.gateway_endpoint,
       proxy_endpoint: row.proxy_endpoint,
       api_key: row.api_key,
+      gateway_bearer: row.gateway_bearer ?? process.env.KNOWLEDGE_AUTH_TOKEN ?? undefined,
     }));
     return new InstanceRegistry(entries);
   }
