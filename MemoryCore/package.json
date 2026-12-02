@@ -178,5 +178,16 @@
     "tsdown": "^0.21.10",
     "typescript": "^6.0.2",
     "vitest": "^4.1.2"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "@google/genai",
+      "es5-ext",
+      "esbuild",
+      "mongodb-memory-server",
+      "node-llama-cpp",
+      "openclaw",
+      "protobufjs"
+    ]
   }
 }
