@@ -1,16 +1,47 @@
 /**
  * LlmModelsPanel — LLM 多模型备份列表配置主面板。
+ *
+ * 布局（两段式行，避免单行六列拥挤）：
+ *   第一段：模型名输入 + 探测按钮 + 排序/删除操作；
+ *   第二段：baseUrl / apiKey / maxTokens / timeoutMs 四个参数（带小标签）。
+ *
+ * 探测：调用 /api/v1/llm/models/probe —— 后端查网关 /models 目录拿能力
+ * （上下文长度/最大输出/推理/工具），再做一次最小 chat 调用验真实可用性。
+ * 探测成功后若用户未填 maxTokens，按模型能力自动填写（封顶
+ * AUTO_MAX_TOKENS_CAP，避免过大输出拖慢记忆抽取）。
  */
 
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Card, Button, Text, Justify, H3, Input, Alert } from 'tea-component';
 import { AddIcon, DeleteIcon, ArrowUpIcon, ArrowDownIcon } from 'tea-icons-react';
-import { getLlmModels, saveLlmModels, type LlmModelItem } from '@/lib/api/llm-models';
+import {
+  getLlmModels,
+  saveLlmModels,
+  probeLlmModel,
+  type LlmModelItem,
+  type LlmModelProbeResult,
+} from '@/lib/api/llm-models';
 import { tea } from '@/lib/tea-bridge';
 
 /** 表单中的模型行（apiKey 编辑态：掩码值或用户输入的新值） */
 interface EditRow extends LlmModelItem {}
+
+/** 探测结果按行索引存储 */
+type ProbeMap = Record<number, LlmModelProbeResult>;
+
+/** maxTokens 自动填写上限：取模型能力与合理上限的较小值 */
+const AUTO_MAX_TOKENS_CAP = 8192;
+
+/** 能力数字展示（千分位） */
+function fmtNum(n?: number): string {
+  return n == null ? '—' : n.toLocaleString('en-US');
+}
+
+/** 布尔能力展示（✓/✗） */
+function fmtBool(v?: boolean): string {
+  return v == null ? '—' : v ? '✓' : '✗';
+}
 
 export function LlmModelsPanel() {
   const { t } = useTranslation();
@@ -22,6 +53,8 @@ export function LlmModelsPanel() {
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<string | null>(null);
+  const [probes, setProbes] = useState<ProbeMap>({});
+  const [probingIdx, setProbingIdx] = useState<number | null>(null);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -58,6 +91,11 @@ export function LlmModelsPanel() {
   };
   const removeRow = (i: number) => {
     setRows((rs) => rs.filter((_, idx) => idx !== i));
+    setProbes((p) => {
+      const next = { ...p };
+      delete next[i];
+      return next;
+    });
   };
   const moveRow = (i: number, dir: -1 | 1) => {
     setRows((rs) => {
@@ -70,6 +108,39 @@ export function LlmModelsPanel() {
   };
   const patchRow = (i: number, patch: Partial<EditRow>) => {
     setRows((rs) => rs.map((r, idx) => (idx === i ? { ...r, ...patch } : r)));
+  };
+
+  // ---- 模型探测（查目录能力 + 最小调用验可用性） ----
+  const handleProbe = async (i: number) => {
+    const r = rows[i];
+    const model = r.model.trim();
+    if (!model) {
+      setError(t('llmModels.error.modelRequired'));
+      return;
+    }
+    setProbingIdx(i);
+    setError(null);
+    try {
+      const res = await probeLlmModel({
+        model,
+        baseUrl: r.baseUrl && r.baseUrl.trim() ? r.baseUrl.trim() : undefined,
+        // 掩码值（含 ****）或空 → 不传，后端按留空继承默认处理
+        apiKey: r.apiKey && !r.apiKey.includes('****') ? r.apiKey.trim() : undefined,
+      });
+      setProbes((p) => ({ ...p, [i]: res }));
+      // 探测成功且用户未填 maxTokens → 按模型能力自动填写
+      if (res.available && res.capability?.maxOutputTokens != null && r.maxTokens == null) {
+        patchRow(i, { maxTokens: Math.min(res.capability.maxOutputTokens, AUTO_MAX_TOKENS_CAP) });
+      }
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setProbes((p) => ({
+        ...p,
+        [i]: { available: false, inCatalog: false, capability: null, error: msg },
+      }));
+    } finally {
+      setProbingIdx(null);
+    }
   };
 
   const handleSave = async () => {
@@ -150,80 +221,156 @@ export function LlmModelsPanel() {
             <Text theme="weak">…</Text>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-              {rows.map((r, i) => (
-                <div
-                  key={i}
-                  style={{
-                    border: '1px solid var(--td-border-color, #e3e6eb)',
-                    borderRadius: 8,
-                    padding: 12,
-                    display: 'grid',
-                    gridTemplateColumns: '1.4fr 1.6fr 1fr 0.6fr 0.5fr auto',
-                    gap: 8,
-                    alignItems: 'center',
-                  }}
-                >
-                  <div style={{ gridColumn: '1 / 2' }}>
-                    <Input
-                      value={r.model}
-                      onChange={(v) => patchRow(i, { model: v })}
-                      placeholder={t('llmModels.modelPlaceholder')}
-                    />
-                    <Text theme="weak" style={{ fontSize: 12 }}>
-                      {i === 0 ? t('llmModels.primaryHint') : t('llmModels.orderHint', { n: i + 1 })}
-                    </Text>
+              {rows.map((r, i) => {
+                const probe = probes[i];
+                return (
+                  <div
+                    key={i}
+                    style={{
+                      border: '1px solid var(--td-border-color, #e3e6eb)',
+                      borderRadius: 8,
+                      padding: 12,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    {/* 第一段：模型名 + 探测 + 排序/删除 */}
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <Input
+                          value={r.model}
+                          onChange={(v) => patchRow(i, { model: v })}
+                          placeholder={t('llmModels.modelPlaceholder')}
+                          style={{ width: '100%' }}
+                        />
+                        <Text theme="weak" style={{ fontSize: 12 }}>
+                          {i === 0 ? t('llmModels.primaryHint') : t('llmModels.orderHint', { n: i + 1 })}
+                        </Text>
+                      </div>
+                      <Button
+                        type="primary"
+                        loading={probingIdx === i}
+                        disabled={!r.model.trim()}
+                        onClick={() => void handleProbe(i)}
+                      >
+                        {probingIdx === i ? t('llmModels.probing') : t('llmModels.probe')}
+                      </Button>
+                      <div style={{ display: 'flex', gap: 4 }}>
+                        <Button
+                          type="icon"
+                          tooltip={t('llmModels.moveUp')}
+                          disabled={i === 0}
+                          onClick={() => moveRow(i, -1)}
+                        >
+                          <ArrowUpIcon size={14} />
+                        </Button>
+                        <Button
+                          type="icon"
+                          tooltip={t('llmModels.moveDown')}
+                          disabled={i === rows.length - 1}
+                          onClick={() => moveRow(i, 1)}
+                        >
+                          <ArrowDownIcon size={14} />
+                        </Button>
+                        <Button
+                          type="icon"
+                          tooltip={t('llmModels.remove')}
+                          onClick={() => removeRow(i)}
+                        >
+                          <DeleteIcon size={14} />
+                        </Button>
+                      </div>
+                    </div>
+
+                    {/* 探测结果展示（允许换行，不设固定宽度） */}
+                    {probe && (
+                      <Text
+                        style={{ fontSize: 12, display: 'block', whiteSpace: 'normal', wordBreak: 'break-word' }}
+                        theme={probe.available ? 'weak' : 'danger'}
+                      >
+                        {probe.available
+                          ? t('llmModels.probeAvailable', { model: r.model.trim() })
+                          : t('llmModels.probeUnavailable', { error: probe.error ?? '' })}
+                        {probe.capability && (
+                          <span>
+                            {' · '}
+                            {t('llmModels.capability', {
+                              ctx: fmtNum(probe.capability.contextLength),
+                              max: fmtNum(probe.capability.maxOutputTokens),
+                              reasoning: fmtBool(probe.capability.reasoning),
+                              tool: fmtBool(probe.capability.toolCall),
+                            })}
+                          </span>
+                        )}
+                        {!probe.inCatalog && (
+                          <span> {t('llmModels.capabilityUnknown')}</span>
+                        )}
+                      </Text>
+                    )}
+
+                    {/* 第二段：四个参数（带小标签） */}
+                    <div
+                      style={{
+                        display: 'grid',
+                        // minmax(0,…) 防长值溢出轨道（better-layout 检测项）
+                        gridTemplateColumns:
+                          'minmax(0, 1.3fr) minmax(0, 1.3fr) minmax(0, 0.8fr) minmax(0, 0.9fr)',
+                        gap: 8,
+                      }}
+                    >
+                      <div style={{ minWidth: 0 }}>
+                        <Text theme="weak" style={{ fontSize: 12, display: 'block', marginBottom: 2 }}>
+                          {t('llmModels.baseUrlLabel')}
+                        </Text>
+                        <Input
+                          value={r.baseUrl ?? ''}
+                          onChange={(v) => patchRow(i, { baseUrl: v })}
+                          placeholder={t('llmModels.baseUrlPlaceholder')}
+                          style={{ width: '100%' }}
+                        />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <Text theme="weak" style={{ fontSize: 12, display: 'block', marginBottom: 2 }}>
+                          {t('llmModels.apiKeyLabel')}
+                        </Text>
+                        <Input
+                          value={r.apiKey ?? ''}
+                          onChange={(v) => patchRow(i, { apiKey: v })}
+                          placeholder={t('llmModels.apiKeyPlaceholder')}
+                          style={{ width: '100%' }}
+                        />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <Text theme="weak" style={{ fontSize: 12, display: 'block', marginBottom: 2 }}>
+                          {t('llmModels.maxTokensLabel')}
+                        </Text>
+                        <Input
+                          value={r.maxTokens != null ? String(r.maxTokens) : ''}
+                          onChange={(v) =>
+                            patchRow(i, { maxTokens: v === '' ? undefined : Number(v) })
+                          }
+                          placeholder={t('llmModels.maxTokensPlaceholder')}
+                          style={{ width: '100%' }}
+                        />
+                      </div>
+                      <div style={{ minWidth: 0 }}>
+                        <Text theme="weak" style={{ fontSize: 12, display: 'block', marginBottom: 2 }}>
+                          {t('llmModels.timeoutMsLabel')}
+                        </Text>
+                        <Input
+                          value={r.timeoutMs != null ? String(r.timeoutMs) : ''}
+                          onChange={(v) =>
+                            patchRow(i, { timeoutMs: v === '' ? undefined : Number(v) })
+                          }
+                          placeholder={t('llmModels.timeoutMsPlaceholder')}
+                          style={{ width: '100%' }}
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <Input
-                    value={r.baseUrl ?? ''}
-                    onChange={(v) => patchRow(i, { baseUrl: v })}
-                    placeholder="https://.../v1"
-                  />
-                  <Input
-                    value={r.apiKey ?? ''}
-                    onChange={(v) => patchRow(i, { apiKey: v })}
-                    placeholder={t('llmModels.apiKeyPlaceholder')}
-                  />
-                  <Input
-                    value={r.maxTokens != null ? String(r.maxTokens) : ''}
-                    onChange={(v) =>
-                      patchRow(i, { maxTokens: v === '' ? undefined : Number(v) })
-                    }
-                    placeholder="4096"
-                  />
-                  <Input
-                    value={r.timeoutMs != null ? String(r.timeoutMs) : ''}
-                    onChange={(v) =>
-                      patchRow(i, { timeoutMs: v === '' ? undefined : Number(v) })
-                    }
-                    placeholder="120000"
-                  />
-                  <div style={{ display: 'flex', gap: 4 }}>
-                    <Button
-                      type="icon"
-                      tooltip={t('llmModels.moveUp')}
-                      disabled={i === 0}
-                      onClick={() => moveRow(i, -1)}
-                    >
-                      <ArrowUpIcon size={14} />
-                    </Button>
-                    <Button
-                      type="icon"
-                      tooltip={t('llmModels.moveDown')}
-                      disabled={i === rows.length - 1}
-                      onClick={() => moveRow(i, 1)}
-                    >
-                      <ArrowDownIcon size={14} />
-                    </Button>
-                    <Button
-                      type="icon"
-                      tooltip={t('llmModels.remove')}
-                      onClick={() => removeRow(i)}
-                    >
-                      <DeleteIcon size={14} />
-                    </Button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
               <Button onClick={addRow}>
                 <AddIcon size={14} /> {t('llmModels.addModel')}
               </Button>

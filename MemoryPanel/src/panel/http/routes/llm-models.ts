@@ -158,6 +158,111 @@ function validateModels(body: Record<string, unknown>): { ok: true; data: LlmMod
   return { ok: true, data: { failoverThreshold: threshold, models: cleaned } };
 }
 
+/**
+ * 探测单个模型的可用性与能力。
+ *
+ * 两步探测：
+ *   1. GET {baseUrl}/models 查模型目录 → 模型是否在网关目录中 + 能力
+ *      （max_output_tokens/context_length/reasoning/tool_call 等）；
+ *   2. POST {baseUrl}/chat/completions 最小调用（max_tokens=8）→ 真实可用性。
+ *
+ * 目录查询失败不阻塞直连探测（部分网关无 /models 端点，仅影响能力展示）。
+ * baseUrl 为空时回退 tdai-gateway.yaml 顶层 llm.baseUrl（与 core 实际使用的
+ * 端点一致，避免用户行内留空时探测错端点）。
+ */
+interface ProbeCapability {
+  displayName?: string;
+  contextLength?: number;
+  maxOutputTokens?: number;
+  reasoning?: boolean;
+  toolCall?: boolean;
+}
+
+interface ProbeResult {
+  available: boolean;
+  inCatalog: boolean;
+  capability: ProbeCapability | null;
+  error?: string;
+}
+
+/** 从 tdai-gateway.yaml 顶层 llm 段读取 baseUrl（探测默认端点）。 */
+function readTopLevelBaseUrl(yamlPath: string): string {
+  try {
+    const yaml = readFileSync(yamlPath, 'utf8');
+    const m = yaml.match(/^llm:\n((?:[ \t]+[^\n]*\n)*)/m);
+    const block = m?.[1] ?? '';
+    const bm = block.match(/^[ \t]+baseUrl:[ \t]*"?([^"\n]+)"?[ \t]*(?:#.*)?$/m);
+    return bm?.[1]?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** 把网关 /models 目录条目映射为精简能力结构。 */
+function mapCapability(hit: Record<string, unknown>): ProbeCapability {
+  const cap: ProbeCapability = {};
+  if (typeof hit.display_name === 'string' && hit.display_name.trim()) cap.displayName = hit.display_name.trim();
+  const ctx = hit.context_length ?? hit.context_window ?? hit.max_input_tokens;
+  if (typeof ctx === 'number' && Number.isFinite(ctx)) cap.contextLength = ctx;
+  if (typeof hit.max_output_tokens === 'number' && Number.isFinite(hit.max_output_tokens)) cap.maxOutputTokens = hit.max_output_tokens;
+  if (typeof hit.reasoning === 'boolean') cap.reasoning = hit.reasoning;
+  if (typeof hit.tool_call === 'boolean') cap.toolCall = hit.tool_call;
+  return cap;
+}
+
+async function probeModel(
+  input: { model: string; baseUrl: string; apiKey: string },
+  gatewayPath: string,
+): Promise<ProbeResult> {
+  const baseUrl = input.baseUrl || readTopLevelBaseUrl(gatewayPath);
+  if (!baseUrl) {
+    return { available: false, inCatalog: false, capability: null, error: '未配置 baseUrl（行内为空且顶层 llm.baseUrl 缺失）' };
+  }
+  const url = baseUrl.replace(/\/+$/, '');
+  const headers: Record<string, string> = {};
+  if (input.apiKey) headers['authorization'] = `Bearer ${input.apiKey}`;
+
+  // 1. 目录查询（能力）
+  let inCatalog = false;
+  let capability: ProbeCapability | null = null;
+  let catalogError: string | null = null;
+  try {
+    const res = await fetch(`${url}/models`, { headers, signal: AbortSignal.timeout(15_000) });
+    if (res.ok) {
+      const body = (await res.json()) as { data?: Array<Record<string, unknown>> };
+      const hit = (Array.isArray(body?.data) ? body.data : []).find((m) => m && m.id === input.model);
+      inCatalog = !!hit;
+      capability = hit ? mapCapability(hit) : null;
+    } else {
+      catalogError = `GET /models → HTTP ${res.status}`;
+    }
+  } catch (e) {
+    catalogError = `GET /models 失败: ${e instanceof Error ? e.message : String(e)}`;
+  }
+
+  // 2. 最小 chat 调用（真实可用性）
+  let available = false;
+  let pingError: string | null = null;
+  try {
+    const res = await fetch(`${url}/chat/completions`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: input.model, max_tokens: 8, messages: [{ role: 'user', content: 'ping' }] }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (res.ok) {
+      available = true;
+    } else {
+      pingError = `POST /chat/completions → HTTP ${res.status}`;
+    }
+  } catch (e) {
+    pingError = `POST /chat/completions 失败: ${e instanceof Error ? e.message : String(e)}`;
+  }
+
+  const error = [catalogError, pingError].filter(Boolean).join('；') || undefined;
+  return { available, inCatalog, capability, error };
+}
+
 export function registerLlmModelsRoutes(api: Hono, deps: PanelDeps): void {
   /** GET /llm/models —— 读取当前配置 + core 状态。 */
   api.get('/llm/models', async (c: Context) => {
@@ -233,6 +338,31 @@ export function registerLlmModelsRoutes(api: Hono, deps: PanelDeps): void {
       const msg = err instanceof Error ? err.message : String(err);
       deps.logger.error(`[llm-models] 保存配置失败: ${msg}`);
       return respondControlError(c, 500, `配置保存失败: ${msg}`);
+    }
+  });
+
+  /** POST /llm/models/probe —— 探测单模型可用性与能力（不写配置、不重启 core）。 */
+  api.post('/llm/models/probe', async (c: Context) => {
+    const body = await c.req.json<Record<string, unknown>>().catch((): Record<string, unknown> => ({}));
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    if (!model) {
+      return respondControlError(c, 400, 'model 不能为空');
+    }
+    const baseUrl = typeof body.baseUrl === 'string' ? body.baseUrl.trim() : '';
+    const apiKey = typeof body.apiKey === 'string' && !body.apiKey.includes('****') ? body.apiKey.trim() : '';
+    try {
+      const result = await probeModel({ model, baseUrl, apiKey }, deps.config.llmConfigPath);
+      deps.logger.info(`[llm-models] 探测模型 ${model}: available=${result.available}, inCatalog=${result.inCatalog}`);
+      return respondEnvelope(c, {
+        code: 0,
+        message: 'ok',
+        request_id: c.get('reqId') ?? '',
+        data: result,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      deps.logger.error(`[llm-models] 探测模型失败: ${msg}`);
+      return respondControlError(c, 500, `模型探测失败: ${msg}`);
     }
   });
 }
