@@ -2196,7 +2196,7 @@ function scanSessions(sessionsDir?: string, _opts?: ScanOptions): ScannedSession
   const out: ScannedSession[] = [];
   const sessionsRoot = join(dshHome(), 'sessions');
   if (!existsSync(sessionsRoot)) return out;
-  for (const full of walkFiles(sessionsRoot, (n) => n === 'session.jsonl.zstd' || n === 'session.jsonl')) {
+  for (const full of walkFiles(sessionsRoot, (n) => n === 'session.jsonl.zstd' || n === 'session.jsonl' || n === 'session.v4.jsonl.zstd')) { // TDAM_V4: dsh v4 会话文件名
     const text = full.endsWith('.zstd') ? readZstdUtf8(full) : readFileSync(full, 'utf-8');
     if (!text) continue;
     const msgs = parseDshSessionLines(text);
