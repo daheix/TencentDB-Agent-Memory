@@ -25,7 +25,8 @@ export type PageId =
   | 'team_members'
   | 'team_agents'
   | 'api_keys'
-  | 'analytics';
+  | 'analytics'
+  | 'llm_models';
 
 /** 页面元数据 */
 export interface PageMeta {
@@ -46,6 +47,7 @@ export function usePageMeta(): Record<PageId, PageMeta> {
   return {
     workbench_board: { id: 'workbench_board', label: t('menu.workbench_board'), desc: t('menu.desc.workbench_board'), group: t('menu.group.workbench'), order: 0, affix: true },
     analytics:      { id: 'analytics',      label: t('menu.analytics'), desc: t('menu.desc.analytics'), group: t('menu.group.observability'), order: 0 },
+    llm_models:     { id: 'llm_models',     label: t('menu.llm_models'), desc: t('menu.desc.llm_models'), group: t('menu.group.observability'), order: 1 },
     wiki:            { id: 'wiki',            label: t('menu.wiki'), desc: t('menu.desc.wiki'), group: t('menu.group.assets'), order: 2 },
     code:            { id: 'code',            label: t('menu.code'), desc: t('menu.desc.code'), group: t('menu.group.assets'), order: 3 },
     skills:          { id: 'skills',          label: t('menu.skills'), desc: t('menu.desc.skills'), group: t('menu.group.assets'), order: 4 },
@@ -77,6 +79,15 @@ export const ITEM_ICON: Record<PageId, JSX.Element> = {
   code: <CodeIcon size={16} />,
   skills: <ToolsIcon size={16} />,
   chat_memory: <ChatIcon size={16} />,
+  llm_models: (
+    <svg width={16} height={16} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <rect x="4" y="4" width="16" height="16" rx="3" />
+      <circle cx="9" cy="10" r="1.2" />
+      <circle cx="15" cy="10" r="1.2" />
+      <circle cx="12" cy="15" r="1.2" />
+      <path d="M9 10h6M7.5 12.5l3 2.5M16.5 12.5l-3 2.5" />
+    </svg>
+  ),
 };
 
 /** 分组图标（工作台 / 可观测 / 组织与权限 / 资产管理） */

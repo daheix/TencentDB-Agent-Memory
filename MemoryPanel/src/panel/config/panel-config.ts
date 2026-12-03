@@ -131,6 +131,12 @@ export interface PanelConfig {
     binaryFileMaxBytes: number;
   };
   auth: PanelAuthConfig;
+  /**
+   * TDB 核心服务实际读取的 tdai-gateway.yaml 路径。
+   * 由环境变量 TDAI_GATEWAY_CONFIG 注入，面板 LLM 模型配置 API
+   * 据此渲染 llm.models 段并触发 core 重启。
+   */
+  llmConfigPath: string;
 }
 
 export interface PanelAuthConfig {
@@ -296,5 +302,6 @@ export function loadPanelConfig(): PanelConfig {
       ),
     },
     auth: buildAuthConfig(),
+    llmConfigPath: env('TDAI_GATEWAY_CONFIG', './config/tdai-gateway.yaml'),
   };
 }

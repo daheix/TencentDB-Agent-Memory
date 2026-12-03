@@ -2001,4 +2001,27 @@ export const zhCN = {
   // Toast
   'sessionDefault.notify.saved': '默认配置已保存，新 Session 将自动使用',
   'sessionDefault.notify.cleared': '默认配置已清除',
+
+  // LLM 多模型备份配置
+  'menu.llm_models': 'LLM 模型配置',
+  'menu.desc.llm_models': '多模型备份列表 / 连续失败自动循环切换',
+  'llmModels.title': 'LLM 多模型备份配置',
+  'llmModels.modelsTitle': '模型列表（顺序即优先级，第一项为主模型）',
+  'llmModels.modelPlaceholder': '模型名，如 group/free-limit-xunfei',
+  'llmModels.primaryHint': '主模型',
+  'llmModels.orderHint': '备用 {n}',
+  'llmModels.apiKeyPlaceholder': '留空=继承默认',
+  'llmModels.addModel': '添加模型',
+  'llmModels.moveUp': '上移',
+  'llmModels.moveDown': '下移',
+  'llmModels.remove': '删除',
+  'llmModels.dismiss': '关闭',
+  'llmModels.thresholdTitle': '连续失败切换阈值',
+  'llmModels.thresholdDesc': '当前模型连续失败达到该次数后，循环切换到下一个模型并立即重试',
+  'llmModels.save': '保存并重启 core',
+  'llmModels.reload': '重新加载',
+  'llmModels.coreStatus': 'Core 服务状态：{status}（配置文件：{path}）',
+  'llmModels.error.modelRequired': '每个模型项必须填写模型名',
+  'llmModels.error.thresholdInvalid': '切换阈值必须是不小于 1 的整数',
+  'llmModels.saved': '配置已保存（{count} 个模型），core 状态：{status}',
 };
