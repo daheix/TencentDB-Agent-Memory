@@ -824,6 +824,13 @@ export interface AuthConfig {
   url: string;
   /** Request timeout in ms. Default: 5000. */
   timeoutMs: number;
+  /**
+   * Gateway bearer token sent as `Authorization: Bearer <apiKey>` on
+   * auth/verify requests. Required when the core gateway has
+   * `server.apiKey` / `TDAI_GATEWAY_API_KEY` configured (its auth gate
+   * rejects requests without a valid Bearer token with 401).
+   */
+  apiKey?: string;
 }
 
 /**
@@ -1143,6 +1150,8 @@ export interface RawYamlConfig {
     enabled?: boolean;
     url?: string;
     timeoutMs?: number;
+    /** core 网关 Bearer 鉴权 token（auth/verify 请求头）。 */
+    apiKey?: string;
   };
   systemUsers?: Partial<SystemUserEntry>[];
   admin?: {

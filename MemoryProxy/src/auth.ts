@@ -99,6 +99,14 @@ export async function verifyUserKey(userKey: string, serviceId: string): Promise
       },
       body: JSON.stringify({ user_key: userKey }),
     };
+    // core 网关开启 server.apiKey 鉴权时，auth/verify 同样要求 Bearer token，
+    // 否则 core 返回 401（与 tdai/skill 客户端同惯例）。
+    if (config.apiKey) {
+      fetchOpts.headers = {
+        ...fetchOpts.headers,
+        "authorization": `Bearer ${config.apiKey}`,
+      };
+    }
     fetchOpts.signal = signal;
 
     const url = config.url.replace(/\/+$/, "") + "/v3/meta/auth/verify";

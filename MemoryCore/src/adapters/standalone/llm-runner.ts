@@ -265,6 +265,33 @@ function createReadOnlyTools(_workspaceDir: string, _logger?: Logger) {
   return {};
 }
 
+/**
+ * 多模型切换状态（模块级共享）。
+ *
+ * runner 实例由工厂在每次管道任务时新建，实例字段无法跨任务累计连续失败
+ * （实证：连续 3 次失败切换在 per-task 新建下永远不触发）。故将切换状态
+ * 存于模块级 Map，按配置签名（baseUrl + models + failoverThreshold）隔离，
+ * 保证"连续 N 次失败 → 循环切换"跨任务、跨实例生效；成功即清零。
+ */
+interface FailoverState {
+  /** 当前使用列表中的第几个模型。 */
+  activeIndex: number;
+  /** 当前模型连续失败计数（成功即清零）。 */
+  consecutiveFailures: number;
+  /** 本次调用链已切换次数（防死循环，上限=列表长度）。 */
+  failoverSwitches: number;
+}
+
+const failoverStates = new Map<string, FailoverState>();
+
+function failoverStateKey(config: StandaloneLLMConfig): string {
+  return JSON.stringify({
+    baseUrl: config.baseUrl,
+    models: config.models,
+    failoverThreshold: config.failoverThreshold,
+  });
+}
+
 // ============================
 // StandaloneLLMRunner
 // ============================
@@ -277,14 +304,10 @@ export class StandaloneLLMRunner implements LLMRunner {
   private logger?: Logger;
   /** 多模型备份列表（已合并默认值的逐项配置；单模型时退化为一项）。 */
   private models: LlmModelEntry[];
-  /** 当前使用列表中的第几个模型。 */
-  private activeIndex: number;
-  /** 当前模型连续失败计数（成功即清零）。 */
-  private consecutiveFailures: number;
+  /** 多模型切换状态（模块级共享，跨 runner 实例持久）。 */
+  private failoverState: FailoverState;
   /** 连续失败切换阈值（默认 3）。 */
   private failoverThreshold: number;
-  /** 本次调用链已切换次数（防死循环，上限=列表长度）。 */
-  private failoverSwitches: number;
 
   /**
    * Side-channel: 最近一次 run() 调用的 token usage。
@@ -319,16 +342,21 @@ export class StandaloneLLMRunner implements LLMRunner {
           baseUrl: opts.config.baseUrl,
           apiKey: opts.config.apiKey,
         }];
-    this.activeIndex = 0;
-    this.consecutiveFailures = 0;
     this.failoverThreshold = opts.config.failoverThreshold ?? 3;
-    this.failoverSwitches = 0;
+    // 从模块级 Map 取共享状态（按配置签名隔离）；首次创建则初始化并存入
+    const key = failoverStateKey(opts.config);
+    this.failoverState = failoverStates.get(key) ?? {
+      activeIndex: 0,
+      consecutiveFailures: 0,
+      failoverSwitches: 0,
+    };
+    failoverStates.set(key, this.failoverState);
   }
 
   async run(params: LLMRunParams): Promise<string> {
     const runStartMs = Date.now();
     const tag = `${TAG} [${params.instanceId ?? "-"}]`;
-    const entry = this.models[this.activeIndex];
+    const entry = this.models[this.failoverState.activeIndex];
     const timeoutMs = params.timeoutMs ?? entry.timeoutMs ?? 120_000;
     const maxTokens = params.maxTokens ?? entry.maxTokens ?? 4096;
     const workspaceDir = params.workspaceDir ?? process.cwd();
@@ -483,8 +511,8 @@ export class StandaloneLLMRunner implements LLMRunner {
         });
       }
 
-      this.consecutiveFailures = 0; // 成功清零，继续用当前模型
-      this.failoverSwitches = 0; // 成功清零切换链计数
+      this.failoverState.consecutiveFailures = 0; // 成功清零，继续用当前模型
+      this.failoverState.failoverSwitches = 0; // 成功清零切换链计数
       return text;
     } catch (err) {
       const totalMs = Date.now() - runStartMs;
@@ -518,20 +546,20 @@ export class StandaloneLLMRunner implements LLMRunner {
       }
 
       // 多模型备份：连续失败达阈值 → 循环切换下一个模型，用新模型重试当前调用
-      this.consecutiveFailures += 1;
-      const switched = this.models.length > 1 && this.consecutiveFailures >= this.failoverThreshold;
+      this.failoverState.consecutiveFailures += 1;
+      const switched = this.models.length > 1 && this.failoverState.consecutiveFailures >= this.failoverThreshold;
       if (switched) {
-        this.failoverSwitches += 1;
-        if (this.failoverSwitches >= this.models.length) {
+        this.failoverState.failoverSwitches += 1;
+        if (this.failoverState.failoverSwitches >= this.models.length) {
           this.logger?.error?.(`${tag} model failover: 所有模型均连续失败，放弃重试`);
-          this.failoverSwitches = 0;
+          this.failoverState.failoverSwitches = 0;
           throw err;
         }
-        const prevModel = this.models[this.activeIndex].model;
-        this.activeIndex = (this.activeIndex + 1) % this.models.length;
-        this.consecutiveFailures = 0;
+        const prevModel = this.models[this.failoverState.activeIndex].model;
+        this.failoverState.activeIndex = (this.failoverState.activeIndex + 1) % this.models.length;
+        this.failoverState.consecutiveFailures = 0;
         this.logger?.warn?.(
-          `${tag} model failover: ${prevModel} -> ${this.models[this.activeIndex].model}（连续 ${this.failoverThreshold} 次失败，切换后重试）`,
+          `${tag} model failover: ${prevModel} -> ${this.models[this.failoverState.activeIndex].model}（连续 ${this.failoverThreshold} 次失败，切换后重试）`,
         );
         return this.run(params); // 用新模型重试当前调用
       }
