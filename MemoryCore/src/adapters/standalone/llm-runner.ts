@@ -77,6 +77,15 @@ function buildTelemetryMetadata(params: LLMRunParams): Record<string, unknown> {
 // Configuration
 // ============================
 
+/** 多模型备份列表项：model 必填，其余字段缺省继承顶层 llm 默认值。 */
+export interface LlmModelEntry {
+  model: string;
+  baseUrl?: string;
+  apiKey?: string;
+  maxTokens?: number;
+  timeoutMs?: number;
+}
+
 export interface StandaloneLLMConfig {
   /** OpenAI-compatible API base URL (e.g. "https://api.openai.com/v1"). */
   baseUrl: string;
@@ -109,6 +118,14 @@ export interface StandaloneLLMConfig {
    * 透传给调用方,只是"以流式协议请求上游后等待完整文本"的兼容层。
    */
   stream?: boolean;
+  /**
+   * 多模型备份列表（可选）。配置后 runner 按列表循环切换：
+   * 当前模型连续 failoverThreshold 次失败 → 切下一个（末尾循环回开头），
+   * 并用新模型立即重试当前调用。列表项缺省字段继承顶层默认值。
+   */
+  models?: LlmModelEntry[];
+  /** 连续失败切换阈值（默认 3）。 */
+  failoverThreshold?: number;
 }
 
 // ============================
@@ -258,6 +275,16 @@ export class StandaloneLLMRunner implements LLMRunner {
   private enableTools: boolean;
   private stream: boolean;
   private logger?: Logger;
+  /** 多模型备份列表（已合并默认值的逐项配置；单模型时退化为一项）。 */
+  private models: LlmModelEntry[];
+  /** 当前使用列表中的第几个模型。 */
+  private activeIndex: number;
+  /** 当前模型连续失败计数（成功即清零）。 */
+  private consecutiveFailures: number;
+  /** 连续失败切换阈值（默认 3）。 */
+  private failoverThreshold: number;
+  /** 本次调用链已切换次数（防死循环，上限=列表长度）。 */
+  private failoverSwitches: number;
 
   /**
    * Side-channel: 最近一次 run() 调用的 token usage。
@@ -278,13 +305,32 @@ export class StandaloneLLMRunner implements LLMRunner {
     this.enableTools = opts.enableTools ?? false;
     this.stream = opts.stream ?? opts.config.stream ?? false;
     this.logger = opts.logger;
+    // 多模型备份：config.models 配置时逐项合并默认值；否则单模型兼容
+    this.models = (opts.config.models?.length ?? 0) > 0
+      ? opts.config.models.map((m) => ({
+          model: m.model,
+          baseUrl: m.baseUrl ?? opts.config.baseUrl,
+          apiKey: m.apiKey ?? opts.config.apiKey,
+          maxTokens: m.maxTokens ?? opts.config.maxTokens,
+          timeoutMs: m.timeoutMs ?? opts.config.timeoutMs,
+        }))
+      : [{
+          model: this.model,
+          baseUrl: opts.config.baseUrl,
+          apiKey: opts.config.apiKey,
+        }];
+    this.activeIndex = 0;
+    this.consecutiveFailures = 0;
+    this.failoverThreshold = opts.config.failoverThreshold ?? 3;
+    this.failoverSwitches = 0;
   }
 
   async run(params: LLMRunParams): Promise<string> {
     const runStartMs = Date.now();
     const tag = `${TAG} [${params.instanceId ?? "-"}]`;
-    const timeoutMs = params.timeoutMs ?? this.config.timeoutMs ?? 120_000;
-    const maxTokens = params.maxTokens ?? this.config.maxTokens ?? 4096;
+    const entry = this.models[this.activeIndex];
+    const timeoutMs = params.timeoutMs ?? entry.timeoutMs ?? 120_000;
+    const maxTokens = params.maxTokens ?? entry.maxTokens ?? 4096;
     const workspaceDir = params.workspaceDir ?? process.cwd();
     // Per-call overrides — when the caller supplies their own tools (e.g.
     // SkillExtractor's skill_list/skill_view/skill_manage), they trump the
@@ -295,7 +341,7 @@ export class StandaloneLLMRunner implements LLMRunner {
     const maxIterations = params.maxIterations ?? MAX_TOOL_ITERATIONS;
 
     this.logger?.debug?.(
-      `${tag} run() start: taskId=${params.taskId}, model=${this.model}, ` +
+      `${tag} run() start: taskId=${params.taskId}, model=${entry.model}, ` +
       `tools=${effectiveEnableTools}${callerProvidedTools ? "(caller)" : ""}, timeout=${timeoutMs}ms`,
     );
 
@@ -303,8 +349,8 @@ export class StandaloneLLMRunner implements LLMRunner {
     // Use "compatible" mode to call /chat/completions (not Responses API),
     // which works with all OpenAI-compatible backends (DeepSeek, Qwen, etc.)
     const provider = createOpenAI({
-      baseURL: this.config.baseUrl,
-      apiKey: this.config.apiKey,
+      baseURL: entry.baseUrl,
+      apiKey: entry.apiKey,
       compatibility: "compatible",
     });
 
@@ -338,7 +384,7 @@ export class StandaloneLLMRunner implements LLMRunner {
         : timeoutSignal;
 
       const callParams = {
-        model: provider.chat(this.model),
+        model: provider.chat(entry.model),
         system: params.systemPrompt,
         prompt: params.prompt,
         // Only attach tools when actually enabled — passing an empty object
@@ -428,7 +474,7 @@ export class StandaloneLLMRunner implements LLMRunner {
         report("llm_call", {
           taskId: params.taskId,
           provider: "standalone",
-          model: this.model,
+          model: entry.model,
           inputLength: params.prompt.length,
           outputLength: text.length,
           totalDurationMs: totalMs,
@@ -437,6 +483,8 @@ export class StandaloneLLMRunner implements LLMRunner {
         });
       }
 
+      this.consecutiveFailures = 0; // 成功清零，继续用当前模型
+      this.failoverSwitches = 0; // 成功清零切换链计数
       return text;
     } catch (err) {
       const totalMs = Date.now() - runStartMs;
@@ -460,7 +508,7 @@ export class StandaloneLLMRunner implements LLMRunner {
         report("llm_call", {
           taskId: params.taskId,
           provider: "standalone",
-          model: this.model,
+          model: entry.model,
           inputLength: params.prompt.length,
           outputLength: 0,
           totalDurationMs: totalMs,
@@ -469,6 +517,24 @@ export class StandaloneLLMRunner implements LLMRunner {
         });
       }
 
+      // 多模型备份：连续失败达阈值 → 循环切换下一个模型，用新模型重试当前调用
+      this.consecutiveFailures += 1;
+      const switched = this.models.length > 1 && this.consecutiveFailures >= this.failoverThreshold;
+      if (switched) {
+        this.failoverSwitches += 1;
+        if (this.failoverSwitches >= this.models.length) {
+          this.logger?.error?.(`${tag} model failover: 所有模型均连续失败，放弃重试`);
+          this.failoverSwitches = 0;
+          throw err;
+        }
+        const prevModel = this.models[this.activeIndex].model;
+        this.activeIndex = (this.activeIndex + 1) % this.models.length;
+        this.consecutiveFailures = 0;
+        this.logger?.warn?.(
+          `${tag} model failover: ${prevModel} -> ${this.models[this.activeIndex].model}（连续 ${this.failoverThreshold} 次失败，切换后重试）`,
+        );
+        return this.run(params); // 用新模型重试当前调用
+      }
       throw err;
     }
   }

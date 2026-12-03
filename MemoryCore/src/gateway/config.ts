@@ -658,6 +658,24 @@ export function loadGatewayConfig(overrides?: GatewayConfigOverrides): GatewayCo
       if (envVal !== undefined) return envVal === "true";
       return bool(llmConfig, "stream") ?? false;
     })(),
+    // 多模型备份列表（可选）：yaml llm.models 数组，每项可覆盖 model/baseUrl/apiKey/maxTokens/timeoutMs
+    models: (() => {
+      const raw = llmConfig.models;
+      if (!Array.isArray(raw) || raw.length === 0) return undefined;
+      return raw
+        .map((m) => {
+          const mm = (m ?? {}) as Record<string, unknown>;
+          return {
+            model: String(str(mm, "model") ?? ""),
+            baseUrl: str(mm, "baseUrl"),
+            apiKey: str(mm, "apiKey"),
+            maxTokens: num(mm, "maxTokens"),
+            timeoutMs: num(mm, "timeoutMs"),
+          };
+        })
+        .filter((m) => m.model !== "");
+    })(),
+    failoverThreshold: envInt("TDAI_LLM_FAILOVER_THRESHOLD") ?? num(llmConfig, "failoverThreshold") ?? 3,
   };
 
   // Memory config (reuse the plugin's parseConfig for full compatibility)
