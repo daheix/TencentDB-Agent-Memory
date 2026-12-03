@@ -198,6 +198,19 @@ function readTopLevelBaseUrl(yamlPath: string): string {
   }
 }
 
+/** 从 tdai-gateway.yaml 顶层 llm 段读取 apiKey（探测默认鉴权，支持 ${VAR} 环境变量替换）。 */
+function readTopLevelApiKey(yamlPath: string): string {
+  try {
+    const yaml = readFileSync(yamlPath, 'utf8');
+    const m = yaml.match(/^llm:\n((?:[ \t]+[^\n]*\n)*)/m);
+    const block = m?.[1] ?? '';
+    const km = block.match(/^[ \t]+apiKey:[ \t]*"?([^"\n]+)"?[ \t]*(?:#.*)?$/m);
+    return km?.[1]?.trim() ?? '';
+  } catch {
+    return '';
+  }
+}
+
 /** 把网关 /models 目录条目映射为精简能力结构。 */
 function mapCapability(hit: Record<string, unknown>): ProbeCapability {
   const cap: ProbeCapability = {};
@@ -219,8 +232,11 @@ async function probeModel(
     return { available: false, inCatalog: false, capability: null, error: '未配置 baseUrl（行内为空且顶层 llm.baseUrl 缺失）' };
   }
   const url = baseUrl.replace(/\/+$/, '');
+  // apiKey：行内优先，缺省回退顶层 llm.apiKey；支持 ${VAR} 环境变量替换（systemd Environment 注入，避免明文写进配置）
+  const apiKeyRaw = input.apiKey || readTopLevelApiKey(gatewayPath);
+  const apiKey = apiKeyRaw.replace(/\$\{([A-Z0-9_]+)\}/g, (_, name) => process.env[name] ?? '');
   const headers: Record<string, string> = {};
-  if (input.apiKey) headers['authorization'] = `Bearer ${input.apiKey}`;
+  if (apiKey) headers['authorization'] = `Bearer ${apiKey}`;
 
   // 1. 目录查询（能力）
   let inCatalog = false;
