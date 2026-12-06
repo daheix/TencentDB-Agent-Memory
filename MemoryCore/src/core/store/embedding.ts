@@ -390,11 +390,14 @@ export class LocalEmbeddingService implements EmbeddingService {
 const MAX_BATCH_SIZE = 256;
 
 /**
- * TDAI_EMBED_RETRY_BACKOFF: 嵌入 API 重试（移植 origin/main 38673b5）
+ * TDAI_EMBED_RETRY_BACKOFF: 嵌入 API 重试（移植 origin/main 38673b5；
+ * 2026-12-07 用户令调整为永不放弃策略——"重试次数 9999999 且每次尝试中间间隔 65s"，
+ * 与 dsh cordis.patch.yml 的 retryPolicy（maxRetries 9999999 / backoff 65s）对齐）。
  * transient errors（网络 / 429 / DNS）。总尝试次数 = MAX_RETRIES + 1。
- * 指数退避 500ms × attempt 已由下方调用点实现。
  */
-const MAX_RETRIES = 3;
+const MAX_RETRIES = 9999999;
+/** 每次重试间隔（毫秒）——用户令固定 65s，不做指数退避。 */
+const RETRY_INTERVAL_MS = 65_000;
 /** Default timeout per API call in milliseconds */
 const DEFAULT_API_TIMEOUT_MS = 10_000;
 
@@ -593,8 +596,8 @@ export class OpenAIEmbeddingService implements EmbeddingService {
         lastError = err instanceof Error ? err : new Error(String(err));
         // AbortError = timeout, retry
         if (attempt < MAX_RETRIES) {
-          // Exponential backoff: 500ms, 1000ms
-          const delay = 500 * (attempt + 1);
+          // 固定间隔 65s（用户令；非指数退避）
+          const delay = RETRY_INTERVAL_MS;
           await new Promise((r) => setTimeout(r, delay));
         }
       }
