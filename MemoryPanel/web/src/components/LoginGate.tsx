@@ -219,18 +219,6 @@ export default function LoginGate({
    */
   const showUserKeyLogin = authMethodsLoaded && hasUserKeyMethod;
 
-  // TDAM_NO_LOGIN_GATE: 局域网自用——挂载即静默免密登录，本地/局域网永远不渲染登录表单；
-  // 仅远程/IdP 部署（autoLoginLocalAdmin 不放行）才回退到下方原登录 UI。
-  useEffect(() => {
-    let cancelled = false;
-    autoLoginLocalAdmin()
-      .then((auth) => {
-        if (!cancelled && auth) onLoggedIn(auth);
-      })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [onLoggedIn]);
-
   useEffect(() => {
     const prev = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
