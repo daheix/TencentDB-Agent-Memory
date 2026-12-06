@@ -150,7 +150,9 @@ export function shouldExtractL1(text: string): boolean {
   // ── Security filters ──
   // Reject prompt-injection payloads — prevent malicious content from being
   // persisted into structured memory and re-injected on future recalls.
-  // if (looksLikePromptInjection(text)) return false;
+  // TDAI_L1_INJECTION_FILTER: 启用 prompt-injection 过滤（移植 origin/main 823b478）
+  // 拒绝注入型载荷写入结构化记忆，防止后续召回时再注入。
+  if (looksLikePromptInjection(text)) return false;
 
   return true;
 }

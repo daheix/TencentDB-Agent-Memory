@@ -389,8 +389,12 @@ export class LocalEmbeddingService implements EmbeddingService {
 /** Max texts per batch (OpenAI limit is 2048, we use a safe value) */
 const MAX_BATCH_SIZE = 256;
 
-/** Max retries for API calls */
-const MAX_RETRIES = 0;
+/**
+ * TDAI_EMBED_RETRY_BACKOFF: 嵌入 API 重试（移植 origin/main 38673b5）
+ * transient errors（网络 / 429 / DNS）。总尝试次数 = MAX_RETRIES + 1。
+ * 指数退避 500ms × attempt 已由下方调用点实现。
+ */
+const MAX_RETRIES = 3;
 /** Default timeout per API call in milliseconds */
 const DEFAULT_API_TIMEOUT_MS = 10_000;
 

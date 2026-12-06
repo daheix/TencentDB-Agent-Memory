@@ -140,7 +140,8 @@ export class LocalLlmClient {
       systemPrompt: L2_SYSTEM_PROMPT,
       userPrompt,
       label: "L2",
-      timeoutMs: 120_000, // L2 may take longer due to complex prompts
+      // TDAI_L2_TIMEOUT_CONFIG: 删除硬编码 120s（移植 origin/main 09e2224），
+      // 让 llm-caller 落到 cfg.timeoutMs ?? config.timeoutMs 默认值。
     }, this.logger);
 
     const result = parseL2Response(raw);
